@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # OEL Operating System lab runner.
-# Run from an empty folder, or from a folder containing UniversityData.
+# Run from a fresh folder, or from a folder containing UniversityData.
 
 timestamp="$(date +%Y%m%d_%H%M%S)"
 start_dir="$(pwd)"
@@ -30,15 +30,9 @@ run_cmd() {
   fi
 }
 
-create_sample_data_if_missing() {
-  if [ -d "UniversityData" ]; then
-    return
-  fi
-
-  print_section "Sample Data Setup"
-  printf '%s\n' "UniversityData was not found, so sample data is being created for a complete dry run." | tee -a "$transcript"
-
+write_sample_data() {
   mkdir -p UniversityData
+
   cat > UniversityData/BSDS_students.txt <<'DATA'
 Ali Khan,BSDS,Semester 1,Roll 001
 Sara Ahmed,BSDS,Semester 2,Roll 002
@@ -73,6 +67,7 @@ Sana Yousaf,BSE,Semester 8,Roll 208
 DATA
 
   cat UniversityData/BSDS_students.txt UniversityData/BSIT_students.txt UniversityData/BSE_students.txt > UniversityData/students.txt
+
   cat > UniversityData/fee_defaulters.txt <<'DATA'
 Sara Ahmed
 Bilal Raza
@@ -83,23 +78,56 @@ Talha Butt
 DATA
 }
 
+prepare_university_data() {
+  if [ ! -d "UniversityData" ]; then
+    print_section "Sample Data Setup"
+    printf '%s\n' "UniversityData was not found, so sample data is being created." | tee -a "$transcript"
+    write_sample_data
+    return
+  fi
+
+  if ! compgen -G "UniversityData/BSDS_*" >/dev/null || \
+     ! compgen -G "UniversityData/BSIT_*" >/dev/null || \
+     ! compgen -G "UniversityData/BSE_*" >/dev/null || \
+     [ ! -f "UniversityData/students.txt" ] || \
+     [ ! -f "UniversityData/fee_defaulters.txt" ]; then
+    print_section "Sample Data Repair"
+    printf '%s\n' "UniversityData exists, but required starter files are missing, so sample files are being added." | tee -a "$transcript"
+    write_sample_data
+  fi
+}
+
 create_terminal_image() {
   local source_file="$1"
   local image_file="$2"
 
-  python3 - "$source_file" "$image_file" <<'PY' 2>/dev/null || true
+  if ! python3 -c "import PIL" >/dev/null 2>&1; then
+    printf '\nPillow is missing. Trying to install it with pip for PNG generation...\n' | tee -a "$transcript"
+    python3 -m pip install --user pillow >/tmp/oel_pillow_install.log 2>&1 || true
+  fi
+
+  if ! python3 -c "import PIL" >/dev/null 2>&1; then
+    {
+      printf '\nPNG screenshot preview was not created because Pillow is not installed.\n'
+      printf 'On Amazon Linux, run one of these, then run this script again:\n'
+      printf '  sudo dnf install -y python3-pillow\n'
+      printf '  sudo yum install -y python3-pillow\n'
+      printf '  python3 -m pip install --user pillow\n'
+    } | tee -a "$transcript"
+    return 0
+  fi
+
+  python3 - "$source_file" "$image_file" <<'PY' 2>&1 | tee -a "$transcript"
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 source = Path(sys.argv[1])
 target = Path(sys.argv[2])
-lines = source.read_text(errors="replace").splitlines()
-max_lines = 55
-lines = lines[:max_lines]
+lines = source.read_text(errors="replace").splitlines()[:55]
 width = 1200
-padding = 28
 top_bar = 38
+padding = 28
 line_height = 22
 height = max(260, top_bar + padding + line_height * (len(lines) + 1))
 
@@ -132,12 +160,16 @@ for line in lines:
 
 image.save(target)
 PY
+
+  if [ -f "$image_file" ]; then
+    printf '\nPNG screenshot preview created: %s\n' "$image_file" | tee -a "$transcript"
+  fi
 }
 
 print_section "Task 1: Basic Navigation and Exploration"
 run_cmd "pwd"
 run_cmd "ls -la"
-create_sample_data_if_missing
+prepare_university_data
 run_cmd "cd UniversityData"
 run_cmd "whoami"
 
