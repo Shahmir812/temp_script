@@ -9,8 +9,12 @@ start_dir="$(pwd)"
 evidence_dir="$start_dir/OEL_Evidence_$timestamp"
 transcript="$evidence_dir/terminal_transcript.txt"
 commands_log="$evidence_dir/commands_executed_in_order.txt"
+screenshots_dir="$evidence_dir/screenshots_after_each_command"
+screenshot_counter=0
+png_support_checked=0
+png_support_available=0
 
-mkdir -p "$evidence_dir"
+mkdir -p "$evidence_dir" "$screenshots_dir"
 : > "$transcript"
 : > "$commands_log"
 
@@ -21,12 +25,25 @@ print_section() {
 
 run_cmd() {
   local cmd="$1"
+  local exit_code=0
   printf '%s\n' "$cmd" >> "$commands_log"
   printf '\n$ %s\n' "$cmd" | tee -a "$transcript"
   if [[ "$cmd" == cd\ * ]]; then
+    set +e
     eval "$cmd"
+    exit_code=$?
+    set -e
   else
+    set +e
     eval "$cmd" 2>&1 | tee -a "$transcript"
+    exit_code=${PIPESTATUS[0]}
+    set -e
+  fi
+
+  screenshot_after_command "$cmd"
+
+  if [ "$exit_code" -ne 0 ]; then
+    exit "$exit_code"
   fi
 }
 
@@ -97,10 +114,17 @@ prepare_university_data() {
   fi
 }
 
-create_terminal_image() {
-  local source_file="$1"
-  local image_file="$2"
+screenshot_name_from_command() {
+  local cmd="$1"
+  printf '%s' "$cmd" | tr ' /' '__' | tr -cd 'A-Za-z0-9_.-' | cut -c1-60
+}
 
+ensure_png_support() {
+  if [ "$png_support_checked" -eq 1 ]; then
+    return
+  fi
+
+  png_support_checked=1
   if ! python3 -c "import PIL" >/dev/null 2>&1; then
     printf '\nPillow is missing. Trying to install it with pip for PNG generation...\n' | tee -a "$transcript"
     python3 -m pip install --user pillow >/tmp/oel_pillow_install.log 2>&1 || true
@@ -114,10 +138,23 @@ create_terminal_image() {
       printf '  sudo yum install -y python3-pillow\n'
       printf '  python3 -m pip install --user pillow\n'
     } | tee -a "$transcript"
+    png_support_available=0
+    return
+  fi
+
+  png_support_available=1
+}
+
+create_terminal_image() {
+  local source_file="$1"
+  local image_file="$2"
+
+  ensure_png_support
+  if [ "$png_support_available" -ne 1 ]; then
     return 0
   fi
 
-  python3 - "$source_file" "$image_file" <<'PY' 2>&1 | tee -a "$transcript"
+  python3 - "$source_file" "$image_file" <<'PY' 2>/tmp/oel_png_error.log || true
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -160,10 +197,14 @@ for line in lines:
 
 image.save(target)
 PY
+}
 
-  if [ -f "$image_file" ]; then
-    printf '\nPNG screenshot preview created: %s\n' "$image_file" | tee -a "$transcript"
-  fi
+screenshot_after_command() {
+  local cmd="$1"
+  local safe_name
+  screenshot_counter=$((screenshot_counter + 1))
+  safe_name="$(screenshot_name_from_command "$cmd")"
+  create_terminal_image "$transcript" "$screenshots_dir/$(printf '%03d' "$screenshot_counter")_${safe_name}.png"
 }
 
 print_section "Task 1: Basic Navigation and Exploration"
